@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { addHours, endOfDay, format, isSameDay, isValid, parseISO, set } from "date-fns";
 import { Pencil, Plus, Trash2, X } from "lucide-react";
 import { categories, countdown, dateText, urgency, type Category, type Subtask, type Task } from "../../lib/tasks";
@@ -7,6 +7,7 @@ import { Progress, type TaskActions } from "./TaskList";
 
 interface EditorProps {
   task?: Task;
+  storageNotice?: ReactNode;
   category?: Category;
   date?: Date | null;
   onSave: (task: Task) => void;
@@ -22,7 +23,7 @@ function defaultDeadline(date?: Date | null) {
   return set(date, { hours: 18, minutes: 0 });
 }
 
-export function TaskEditor({ task, category, date, onSave, onClose }: EditorProps) {
+export function TaskEditor({ task, category, date, onSave, onClose, storageNotice }: EditorProps) {
   const [title, setTitle] = useState(task?.title ?? "");
   const [group, setGroup] = useState(task?.category ?? category ?? categories[0]);
   const [deadline, setDeadline] = useState(() => format(task?.deadline ?? defaultDeadline(date), datePattern));
@@ -98,6 +99,7 @@ export function TaskEditor({ task, category, date, onSave, onClose }: EditorProp
           </div>
         </fieldset>
         {error && <p role="alert" className="danger">{error}</p>}
+        {storageNotice}
         <footer className="dialog-actions">
           <button type="button" className="secondary" onClick={onClose}>Batal</button>
           <button type="submit" className="primary">Simpan tugas</button>
@@ -109,13 +111,14 @@ export function TaskEditor({ task, category, date, onSave, onClose }: EditorProp
 
 interface DetailProps {
   task: Task;
+  storageNotice?: ReactNode;
   now: Date;
   actions: TaskActions;
   onUpdate: (task: Task) => void;
   onClose: () => void;
 }
 
-export function TaskDetails({ task, now, actions, onUpdate, onClose }: DetailProps) {
+export function TaskDetails({ task, now, actions, onUpdate, onClose, storageNotice }: DetailProps) {
   return (
     <Dialog title="Detail tugas" onClose={onClose}>
       <div className="detail">
@@ -138,6 +141,7 @@ export function TaskDetails({ task, now, actions, onUpdate, onClose }: DetailPro
             {step.title}
           </label>
         ))}
+        {storageNotice}
         <footer className="dialog-actions">
           <button aria-label="Hapus tugas" className="icon-button danger mr-auto"
             onClick={() => actions.remove(task)}><Trash2 /></button>

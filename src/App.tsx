@@ -53,12 +53,30 @@ export default function App() {
   const actions: TaskActions = {
     details: task => setOverlay({ kind: "details", id: task.id }),
     edit: task => setOverlay({ kind: "edit", id: task.id }),
-    remove: task => { data.remove(task); close(); },
-    toggle: task => { data.toggle(task); close(); },
+    remove: task => { if (data.remove(task)) close(); },
+    toggle: task => { if (data.toggle(task)) close(); },
     snooze: data.snooze,
   };
   const current = overlay && "id" in overlay ? data.tasks.find(task => task.id === overlay.id) : undefined;
   const reduceMotion = reduced || !!systemReduced;
+  const storageNotice = data.error && (
+    <div role="alert" className="mb-4 flex flex-wrap items-center gap-3">
+      <p className="danger">{data.error}</p>
+      {data.recovery === "backup" && (
+        <button type="button" className="secondary" onClick={data.recover}>
+          {data.tasks.length ? `Cadangkan dan pulihkan ${data.tasks.length} tugas` : "Cadangkan dan buat daftar kosong"}
+        </button>
+      )}
+      {data.recovery === "reload" && (
+        <button type="button" className="secondary" onClick={() => {
+          if (overlay?.kind !== "create") close();
+          data.recover();
+        }}>
+          Muat ulang tugas
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="app" data-reduced={reduceMotion}>
@@ -67,7 +85,7 @@ export default function App() {
       <main>
         <Header page={page} now={now} active={data.active} search={() => setOverlay({ kind: "search" })}
           create={create} details={actions.details} />
-        {data.error && <p role="alert" className="danger">{data.error}</p>}
+        {storageNotice}
         <div className="page" key={page}>
           {page === "Pengaturan" ? (
             <Settings reduced={reduced} onToggle={() => {
@@ -83,11 +101,11 @@ export default function App() {
       {overlay?.kind === "search" && <Search tasks={data.tasks} details={actions.details}
         create={create} onClose={close} />}
       {overlay?.kind === "details" && current && <TaskDetails task={current} now={now}
-        actions={actions} onUpdate={data.update} onClose={close} />}
+        actions={actions} onUpdate={data.update} onClose={close} storageNotice={storageNotice} />}
       {(overlay?.kind === "create" || overlay?.kind === "edit") && (
         <TaskEditor task={current} category={categories.find(name => name === page)}
-          date={selected} onClose={close} onSave={task => {
-            data.update(task);
+          date={selected} onClose={close} storageNotice={storageNotice} onSave={task => {
+            if (!data.update(task)) return;
             setFeedback({ message: current ? "Perubahan disimpan." : "Tugas ditambahkan." });
             close();
           }} />

@@ -229,6 +229,10 @@
   .columns .row-actions [data-tip]::after { bottom: calc(100% + 2.25rem); }
   .columns .row-actions [data-tip]::before { display: none; }
 }
+@media (min-aspect-ratio: 5/3) {
+  .mountain { max-height: 25vh; }
+  .mountain + .columns { margin-top: 2rem; }
+}
 @media (max-height: 650px) {
   .columns { margin-top: 2rem; }
   .mountain h2 { font-size: clamp(21px, 2.35vw, 2.16rem); }

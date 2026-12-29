@@ -21,7 +21,7 @@ export function Search({ tasks, details, create, onClose }: SearchProps) {
   return (
     <Dialog title="Cari tugas" onClose={onClose}>
       <div className="search" onKeyDown={event => {
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        if (event.nativeEvent.isComposing || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
         event.preventDefault();
         const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, button"));
         const index = items.findIndex(item => item === event.target);
@@ -31,7 +31,10 @@ export function Search({ tasks, details, create, onClose }: SearchProps) {
         <input data-initial-focus aria-label="Kata kunci" placeholder="Cari judul, kategori, atau subtugas"
           value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing && results.length) details(results[0]);
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && results.length) {
+              event.preventDefault();
+              details(results[0]);
+            }
           }} />
         <div className="search-results">
           {!results.length && <p className="empty">Tidak ada tugas yang cocok.</p>}
