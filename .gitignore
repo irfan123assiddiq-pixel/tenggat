@@ -22,6 +22,13 @@ src-tauri/gen/schemas/
 *.sqlite3
 *.sqlite-shm
 *.sqlite-wal
+*.db-journal
+*.sqlite-journal
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+legacy-tasks-*.json
+tenggat-tasks-*.json
 
 # Logs
 logs/

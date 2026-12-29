@@ -1,6 +1,11 @@
 import { categories, seedTasks, type Subtask, type Task } from "./tasks.ts";
 
-const key = "tenggat.demo.v1";
+// Only used by the standalone browser preview. The desktop legacy key is read-only.
+const key = "tenggat.preview.v1";
+
+function previewSource() {
+  return localStorage.getItem(key) ?? localStorage.getItem("tenggat.demo.v1");
+}
 
 function isSubtask(value: unknown): value is Subtask {
   if (!value || typeof value !== "object") return false;
@@ -46,7 +51,7 @@ export interface DemoData {
 export function readTasks(): DemoData {
   let raw: string | null;
   try {
-    raw = localStorage.getItem(key);
+    raw = previewSource();
   } catch {
     return { tasks: [], raw: null, recovery: "reload", error: "Penyimpanan lokal tidak dapat dibaca." };
   }
@@ -86,7 +91,7 @@ function backupTasks(raw: string) {
 
 function writeTasks(data: DemoData, tasks: Task[]): DemoData {
   try {
-    if (localStorage.getItem(key) !== data.raw) {
+    if (previewSource() !== data.raw) {
       return { ...data, recovery: "reload", error: "Data tugas telah berubah. Muat ulang sebelum menyimpan." };
     }
     if (data.recovery === "backup" && data.raw !== null) backupTasks(data.raw);
@@ -110,7 +115,9 @@ export function recoverTasks(data: DemoData): DemoData {
   return data.recovery === "backup" ? writeTasks(data, data.tasks) : data;
 }
 
-export function readPreference(name: string) {
+type Preference = "collapsed" | "reducedMotion";
+
+export function readPreference(name: Preference) {
   try {
     return localStorage.getItem(`tenggat.${name}`) === "true";
   } catch {
@@ -118,7 +125,7 @@ export function readPreference(name: string) {
   }
 }
 
-export function savePreference(name: string, enabled: boolean) {
+export function savePreference(name: Preference, enabled: boolean) {
   try {
     localStorage.setItem(`tenggat.${name}`, String(enabled));
     return true;
