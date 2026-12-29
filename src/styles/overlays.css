@@ -1,0 +1,103 @@
+.popover-anchor { position: relative; display: flex; }
+.popover {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  width: max-content;
+  min-width: 11rem;
+  overflow: auto;
+  padding: 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 24px #0004;
+  animation: appear var(--fast) ease-out;
+  font-size: var(--meta);
+}
+.popover.above { top: auto; bottom: calc(100% + 0.5rem); }
+.popover > button, .result {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: left;
+  width: 100%;
+  padding: 0.75rem;
+  border-radius: var(--radius-sm);
+  --icon: max(16px, 1.125rem);
+}
+.popover button:hover, .result:hover { background: var(--hover); }
+.popover button:focus-visible, .result:focus-visible { outline-offset: -2px; }
+.popover > .meta { margin: 0.625rem 0.75rem; font-size: max(12px, 0.95rem); }
+.reminders { width: max(300px, 21rem); }
+.reminders h2 { font-size: var(--title); padding: 0.75rem 0.75rem 0; }
+.reminders > .meta { margin: 0.5rem 0.75rem 1rem; }
+.result { align-items: start; flex-direction: column; gap: 0.3rem; overflow-wrap: anywhere; }
+.result .meta, .reminders > .meta { font-size: max(12px, 1rem); color: var(--muted); }
+
+body:has(dialog[open]) { overflow: hidden; }
+dialog {
+  width: min(92vw, 540px);
+  max-height: 90vh;
+  margin: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 18px;
+  font-size: 15px;
+}
+dialog[open] { animation: appear var(--enter) ease-out; }
+dialog::backdrop { background: #03040abf; animation: fade var(--enter) ease-out; }
+.dialog-body { padding: 22px 26px 26px; --icon: 20px; --hit: 36px; }
+.dialog-body h2 { font-size: 22px; }
+.dialog-body header { margin-bottom: 18px; }
+.dialog-body .meta, .dialog-body .link { font-size: 14px; }
+.dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+.dialog-actions :is(.primary, .secondary) { min-height: 40px; border-radius: 10px; --icon: 17px; }
+.task-form, .detail, .search { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.form-pair { display: grid; grid-template-columns: 1fr 1.75fr; gap: 12px; }
+.task-form label { display: grid; gap: 8px; }
+.task-form legend { margin-bottom: 8px; }
+.task-form label, .task-form legend { font-size: 14px; color: var(--secondary); }
+input:not([type="checkbox"]), select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  font-size: 15px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+}
+input[type="checkbox"] { flex: none; width: 18px; height: 18px; accent-color: var(--accent-strong); }
+.step-edit, .checklist-item { display: flex; align-items: center; gap: 12px; }
+.step-edit + .step-edit { margin-top: 6px; }
+.checklist-item { cursor: pointer; overflow-wrap: anywhere; }
+.checklist-item:has(:checked) { text-decoration: line-through; color: var(--muted); }
+.detail h3 { font-size: 20px; font-weight: 580; overflow-wrap: anywhere; }
+.detail .task-progress { margin: 0; font-size: 14px; }
+.search-results { max-height: 48vh; overflow: auto; }
+.search .link { justify-self: start; color: var(--accent); }
+
+.toast-region {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  translate: -50% 0;
+  z-index: 6;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem 0.625rem 0.6rem 1.25rem;
+  background: var(--hover);
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  font-size: var(--meta);
+  animation: appear var(--enter) ease-out;
+  --hit: 2.25rem;
+  --icon: 1.25rem;
+}
+.toast .link { color: var(--accent); font-weight: 600; }

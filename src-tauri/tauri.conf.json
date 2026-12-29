@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "tenggat",
+  "productName": "Tenggat",
   "version": "0.1.0",
   "identifier": "com.irfan.tenggat",
   "build": {
@@ -12,9 +12,13 @@
   "app": {
     "windows": [
       {
-        "title": "tenggat",
-        "width": 800,
-        "height": 600
+        "title": "Tenggat",
+        "width": 1200,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true,
+        "resizable": true
       }
     ],
     "security": {
