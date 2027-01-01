@@ -4,6 +4,8 @@ import { Popover } from "../ui/Popover";
 import type { Page } from "./Sidebar";
 
 interface HeaderProps {
+  loading: boolean;
+  blocked: boolean;
   page: Page;
   now: Date;
   active: Task[];
@@ -12,14 +14,14 @@ interface HeaderProps {
   details: (task: Task) => void;
 }
 
-export function Header({ page, now, active, search, create, details }: HeaderProps) {
+export function Header({ page, now, active, search, create, details, loading, blocked }: HeaderProps) {
   return (
     <header className="page-header">
       <div>
         <h1 tabIndex={-1}>{page}</h1>
         <p>{dateText(now)}</p>
       </div>
-      <div className="header-actions">
+      <div className="header-actions" inert={loading}>
         <button type="button" aria-label="Cari tugas" aria-keyshortcuts="Control+k" data-tip="Cari tugas (Ctrl+K)"
           className="icon-button" onClick={search}><Search /></button>
         <Popover icon={<Bell />} label="Pengingat">
@@ -43,7 +45,7 @@ export function Header({ page, now, active, search, create, details }: HeaderPro
             </div>
           )}
         </Popover>
-        <button type="button" className="primary" onClick={create}><Plus /> Tambah tugas</button>
+        <button type="button" className="primary" disabled={blocked} onClick={create}><Plus /> Tambah tugas</button>
       </div>
     </header>
   );

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readTasks, recoverTasks, saveTasks } from "../src/lib/demoStore.ts";
 
-const key = "tenggat.demo.v1";
+const key = "tenggat.preview.v1";
 const backup = key + ".backup.1";
 const task = { id: "a", title: "Laporan", deadline: 100, category: "Kuliah", done: false, subtasks: [] };
 
@@ -29,6 +29,21 @@ function storage(t, raw) {
   });
   return mock;
 }
+
+test("browser preview can read existing tasks but never writes the original or its backups", t => {
+  const store = storage(t);
+  const legacy = "tenggat.demo.v1";
+  const raw = JSON.stringify([task]);
+  store.values.set(legacy, raw);
+  store.values.set(legacy + ".backup.1", "earlier");
+  const initial = readTasks();
+  assert.deepEqual(initial.tasks, [task]);
+  saveTasks(initial, []);
+  assert.deepEqual(store.writes, [key]);
+  assert.deepEqual(readTasks().tasks, []);
+  assert.equal(store.getItem(legacy), raw);
+  assert.equal(store.getItem(legacy + ".backup.1"), "earlier");
+});
 
 test("only a missing key seeds demo tasks, deleting the last task keeps an empty list", t => {
   const store = storage(t);

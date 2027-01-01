@@ -9,7 +9,8 @@ import { TaskDetails, TaskEditor } from "./components/tasks/TaskDialogs";
 import type { TaskActions } from "./components/tasks/TaskList";
 import { Toast } from "./components/ui/Toast";
 import { useLocalClock } from "./hooks/useLocalClock";
-import { useDemoTasks } from "./hooks/useDemoTasks";
+import { useTasks } from "./hooks/useTasks";
+import { ImportReview } from "./components/tasks/ImportReview";
 import { readPreference, savePreference } from "./lib/demoStore";
 import { categories } from "./lib/tasks";
 
@@ -17,7 +18,7 @@ type Overlay = { kind: "search" | "create" } | { kind: "edit" | "details"; id: s
 
 export default function App() {
   const now = useLocalClock();
-  const data = useDemoTasks();
+  const data = useTasks();
   const [page, setPage] = useState<Page>("Ringkasan");
   const [selected, setSelected] = useState<Date | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
@@ -38,6 +39,7 @@ export default function App() {
   }, [collapsed, setFeedback]);
 
   useEffect(() => {
+    if (data.loading) return;
     function shortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -46,15 +48,19 @@ export default function App() {
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, []);
+  }, [data.loading]);
 
-  const create = () => setOverlay({ kind: "create" });
+  const blocked = data.loading || data.saving || (data.desktop && data.locked);
+  const create = () => { if (!blocked) setOverlay({ kind: "create" }); };
   const close = () => setOverlay(null);
+  const closeAfter = async (request: Promise<boolean>) => {
+    if (await request) setOverlay(previous => previous === overlay ? null : previous);
+  };
   const actions: TaskActions = {
     details: task => setOverlay({ kind: "details", id: task.id }),
-    edit: task => setOverlay({ kind: "edit", id: task.id }),
-    remove: task => { if (data.remove(task)) close(); },
-    toggle: task => { if (data.toggle(task)) close(); },
+    edit: task => { if (!blocked) setOverlay({ kind: "edit", id: task.id }); },
+    remove: task => closeAfter(data.remove(task)),
+    toggle: task => closeAfter(data.toggle(task)),
     snooze: data.snooze,
   };
   const current = overlay && "id" in overlay ? data.tasks.find(task => task.id === overlay.id) : undefined;
@@ -63,16 +69,16 @@ export default function App() {
     <div role="alert" className="mb-4 flex flex-wrap items-center gap-3">
       <p className="danger">{data.error}</p>
       {data.recovery === "backup" && (
-        <button type="button" className="secondary" onClick={data.recover}>
+        <button type="button" className="secondary" disabled={data.saving} onClick={data.recover}>
           {data.tasks.length ? `Cadangkan dan pulihkan ${data.tasks.length} tugas` : "Cadangkan dan buat daftar kosong"}
         </button>
       )}
       {data.recovery === "reload" && (
-        <button type="button" className="secondary" onClick={() => {
+        <button type="button" className="secondary" disabled={data.saving} onClick={() => {
           if (overlay?.kind !== "create") close();
           data.recover();
         }}>
-          Muat ulang tugas
+          {overlay?.kind === "edit" ? "Tutup draf dan muat ulang" : "Muat ulang tugas"}
         </button>
       )}
     </div>
@@ -83,16 +89,21 @@ export default function App() {
       <Sidebar page={page} collapsed={collapsed} onCollapse={onCollapse} navigate={navigate}
         reduced={reduceMotion} />
       <main>
-        <Header page={page} now={now} active={data.active} search={() => setOverlay({ kind: "search" })}
+        <Header page={page} now={now} active={data.active} loading={data.loading} blocked={blocked}
+          search={() => setOverlay({ kind: "search" })}
           create={create} details={actions.details} />
         {storageNotice}
+        {data.review && <ImportReview review={data.review} saving={data.saving} confirm={data.confirm}
+          cancel={data.cancel} recover={data.recover} />}
+        {data.saving && <span role="status" className="sr-only">Memproses data…</span>}
         <div className="page" key={page}>
-          {page === "Pengaturan" ? (
-            <Settings reduced={reduced} onToggle={() => {
-              setReduced(!reduced);
-              if (!savePreference("reducedMotion", !reduced)) setFeedback({ message: "Preferensi gagal disimpan." });
-            }} />
-          ) : (
+          {data.loading ? <p role="status" className="empty">Memuat tugas…</p> : page === "Pengaturan" ? (
+            <Settings reduced={reduced} desktop={data.desktop} saving={data.saving} locked={data.locked}
+              inspect={data.inspect} exportData={data.exportData} exportPath={data.exportPath} onToggle={() => {
+                setReduced(!reduced);
+                if (!savePreference("reducedMotion", !reduced)) setFeedback({ message: "Preferensi gagal disimpan." });
+              }} />
+          ) : data.desktop && data.locked && !data.tasks.length ? null : (
             <TaskViews page={page} now={now} tasks={data.tasks} active={data.active} actions={actions}
               create={create} selected={selected} select={setSelected} showAll={() => navigate("Semua Tugas")} />
           )}
@@ -101,14 +112,15 @@ export default function App() {
       {overlay?.kind === "search" && <Search tasks={data.tasks} details={actions.details}
         create={create} onClose={close} />}
       {overlay?.kind === "details" && current && <TaskDetails task={current} now={now}
-        actions={actions} onUpdate={data.update} onClose={close} storageNotice={storageNotice} />}
+        actions={actions} onUpdate={task => data.commit("update", task)} onClose={close}
+        blocked={blocked} storageNotice={storageNotice} />}
       {(overlay?.kind === "create" || overlay?.kind === "edit") && (
         <TaskEditor task={current} category={categories.find(name => name === page)}
-          date={selected} onClose={close} storageNotice={storageNotice} onSave={task => {
-            if (!data.update(task)) return;
-            setFeedback({ message: current ? "Perubahan disimpan." : "Tugas ditambahkan." });
-            close();
-          }} />
+          date={selected} saving={data.saving} onClose={() => { if (!data.saving) close(); }}
+          storageNotice={storageNotice} onSave={task => closeAfter(
+            data.commit(current ? "update" : "create", task,
+              { message: current ? "Perubahan disimpan." : "Tugas ditambahkan." })
+          )} />
       )}
       <Toast feedback={data.feedback} dismiss={data.dismiss} />
     </div>
