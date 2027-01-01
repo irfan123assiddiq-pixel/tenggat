@@ -15,6 +15,8 @@ export interface Counts {
 }
 export interface Review {
   source: Input;
+  token: string;
+  stale?: boolean;
   preview: Task[];
   counts: Counts;
 }
@@ -31,7 +33,7 @@ export interface Transfers {
 }
 export interface TaskRepository {
   open: () => Promise<Snapshot>;
-  recover: () => Promise<Snapshot>;
+  recover: (review?: Review) => Promise<Snapshot>;
   change: (action: Action, task: Task) => Promise<Snapshot>;
   transfers?: Transfers;
 }

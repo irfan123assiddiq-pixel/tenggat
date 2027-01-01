@@ -35,22 +35,25 @@ export function ImportReview({ review, saving, confirm, cancel, recover }: Props
         </details>
       )}
       <fieldset disabled={saving} className="mt-4 flex flex-wrap items-center gap-3">
-        {!counts.malformed && (counts.new > 0 || !counts.invalid) && (
+        {!review.stale && !counts.malformed && (counts.new > 0 || !counts.invalid) && (
           <button className="primary whitespace-normal" onClick={() => confirm("skip")}>
             {conflicts ? "Lewati konflik dan tugas terhapus" : "Cadangkan dan impor"}
           </button>
         )}
-        {conflicts > 0 && (
+        {!review.stale && conflicts > 0 && (
           <button className="secondary whitespace-normal" onClick={() => confirm("copy")}>
             Impor baru dan salin {conflicts} tugas konflik atau terhapus dengan ID baru
           </button>
         )}
-        {legacy ? (
-          <>
-            <button className="secondary" onClick={() => confirm("ignore")}>Cadangkan tanpa impor</button>
-            <button className="link" onClick={recover}>Baca ulang</button>
-          </>
-        ) : <button className="secondary" onClick={cancel}>Batal</button>}
+        {legacy && !review.stale && (
+          <button className="secondary" onClick={() => confirm("ignore")}>Cadangkan tanpa impor</button>
+        )}
+        {(legacy || review.stale) && (
+          <button className={review.stale ? "primary" : "link"} onClick={recover}>
+            {review.stale ? "Tinjau ulang" : "Baca ulang"}
+          </button>
+        )}
+        {!legacy && <button className="secondary" onClick={cancel}>Batal</button>}
       </fieldset>
     </section>
   );

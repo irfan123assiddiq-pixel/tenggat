@@ -5,9 +5,10 @@ use crate::{
     models::{Record, Task},
     repository,
 };
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -17,6 +18,7 @@ pub enum Source {
     Missing,
     Unavailable,
     Legacy { raw: String },
+    ReviewLegacy { raw: String },
     File { raw: String },
 }
 #[derive(Deserialize)]
@@ -30,7 +32,7 @@ pub enum Resolution {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Confirmation {
-    pub counts: Counts,
+    pub token: String,
     pub resolution: Resolution,
 }
 
@@ -62,8 +64,14 @@ pub struct Status {
 #[derive(Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Response {
-    Ready { state: Status },
-    Review { counts: Counts, preview: Vec<Task> },
+    Ready {
+        state: Status,
+    },
+    Review {
+        counts: Counts,
+        preview: Vec<Task>,
+        token: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -105,6 +113,37 @@ struct Parsed {
     archive: bool,
 }
 
+// The occurrence belongs to the original ID, not to editable fields or the
+// position of unrelated records. Reserve even IDs that occur later in the input.
+fn repair_id(scope: &str, id: &str, occurrence: usize, attempt: usize) -> String {
+    let seed = format!("tenggat:v1:{scope}:{occurrence}:{attempt}:{id}");
+    format!("repair-{}", hex::encode(Sha256::digest(seed)))
+}
+
+fn repair_steps(task: &mut Task, counts: &mut Counts) {
+    let mut reserved: HashSet<_> = task.subtasks.iter().map(|s| s.id.clone()).collect();
+    if reserved.len() == task.subtasks.len() {
+        return;
+    }
+    let mut seen = HashMap::new();
+    for step in &mut task.subtasks {
+        let occurrence = seen.entry(step.id.clone()).or_insert(0);
+        *occurrence += 1;
+        if *occurrence > 1 {
+            counts.duplicate_steps += 1;
+            let mut attempt = 0;
+            loop {
+                let candidate = repair_id("step", &step.id, *occurrence, attempt);
+                if reserved.insert(candidate.clone()) {
+                    step.id = candidate;
+                    break;
+                }
+                attempt += 1;
+            }
+        }
+    }
+}
+
 fn parse(raw: &str, legacy: bool, time: i64) -> Result<Parsed> {
     let mut result = Parsed {
         records: Vec::new(),
@@ -137,32 +176,20 @@ fn parse(raw: &str, legacy: bool, time: i64) -> Result<Parsed> {
             Err(_) => result.counts.invalid += 1,
         }
     }
-    let mut ids = HashSet::new();
     let mut reminders = HashSet::new();
     let counts = &mut result.counts;
     result.records.retain_mut(|record| {
-        let mut steps = HashSet::new();
-        for s in &mut record.task.subtasks {
-            if !steps.insert(s.id.clone()) {
-                counts.duplicate_steps += 1;
-                s.id = Uuid::new_v4().to_string();
-            }
-        }
+        repair_steps(&mut record.task, counts);
         if record.validate().is_err() {
             counts.invalid += 1;
             return false;
         }
-        if !ids.insert(record.task.id.clone()) {
-            counts.duplicate_tasks += 1;
-            record.task.id = Uuid::new_v4().to_string();
-        }
         record.reminders.sort_by(|a, b| a.id.cmp(&b.id));
-        for r in &mut record.reminders {
-            if !reminders.insert(r.id.clone()) {
-                counts.invalid += 1;
-                return false;
-            }
+        if record.reminders.iter().any(|r| reminders.contains(&r.id)) {
+            counts.invalid += 1;
+            return false;
         }
+        reminders.extend(record.reminders.iter().map(|r| r.id.clone()));
         true
     });
     Ok(result)
@@ -173,21 +200,128 @@ struct Plan {
     clashes: Vec<Record>,
     counts: Counts,
     pristine: bool,
+    repairs: HashMap<String, String>,
+    token: String,
 }
 
-fn plan(conn: &Connection, parsed: Parsed) -> Result<Plan> {
+// Only a committed repair may reuse an occupied ID, including a tombstone.
+// Subtasks are scoped to a single task, so only task repairs need this mapping.
+fn repair_tasks(
+    conn: &Connection,
+    parsed: &mut Parsed,
+    occupied: impl Fn(&str) -> bool,
+) -> Result<HashMap<String, String>> {
+    let mut reserved: HashSet<_> = parsed.records.iter().map(|r| r.task.id.clone()).collect();
+    let mut repairs = HashMap::new();
+    if reserved.len() == parsed.records.len() {
+        return Ok(repairs);
+    }
+    let mut lookup = conn.prepare_cached("SELECT value FROM app_metadata WHERE key=?")?;
+    let mut seen = HashMap::new();
+    for record in &mut parsed.records {
+        let id = &mut record.task.id;
+        let occurrence = seen.entry(id.clone()).or_insert(0);
+        *occurrence += 1;
+        if *occurrence == 1 {
+            continue;
+        }
+        parsed.counts.duplicate_tasks += 1;
+        let mut attempt = 0;
+        loop {
+            let candidate = repair_id("task", id, *occurrence, attempt);
+            attempt += 1;
+            if reserved.contains(&candidate) {
+                continue;
+            }
+            let key = format!("repair:{candidate}");
+            let owner: Option<String> = lookup.query_row([&key], |row| row.get(0)).optional()?;
+            if let Some(original) = owner {
+                if original != *id {
+                    continue;
+                }
+            } else if occupied(&candidate) {
+                continue;
+            } else {
+                repairs.insert(candidate.clone(), id.clone());
+            }
+            reserved.insert(candidate.clone());
+            *id = candidate;
+            break;
+        }
+    }
+    Ok(repairs)
+}
+
+#[derive(Serialize)]
+enum Classification {
+    New,
+    Identical,
+    Conflict,
+    Deleted,
+}
+
+#[derive(Serialize)]
+struct ReminderState {
+    task_id: String,
+    scheduled_at: i64,
+    status: String,
+    created_at: i64,
+    updated_at: i64,
+    task_revision: i64,
+    deleted_at: Option<i64>,
+}
+
+fn reminder_conflicts(
+    conn: &Connection,
+    records: &[Record],
+) -> Result<HashMap<String, ReminderState>> {
+    let incoming: HashSet<_> = records
+        .iter()
+        .flat_map(|record| record.reminders.iter().map(|reminder| reminder.id.as_str()))
+        .collect();
+    let mut conflicts = HashMap::new();
+    if incoming.is_empty() {
+        return Ok(conflicts);
+    }
+    // Reminders belonging to soft-deleted tasks still reserve their IDs.
+    let mut statement = conn.prepare(
+        "SELECT r.id,r.task_id,r.scheduled_at,r.status,r.created_at,r.updated_at,t.revision,t.deleted_at
+         FROM reminders r JOIN tasks t ON t.id=r.task_id",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        if incoming.contains(id.as_str()) {
+            conflicts.insert(
+                id,
+                ReminderState {
+                    task_id: row.get(1)?,
+                    scheduled_at: row.get(2)?,
+                    status: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                    task_revision: row.get(6)?,
+                    deleted_at: row.get(7)?,
+                },
+            );
+        }
+    }
+    Ok(conflicts)
+}
+
+fn plan(conn: &Connection, mut parsed: Parsed, mut fingerprint: Sha256) -> Result<Plan> {
     let current: HashMap<_, _> = repository::load(conn, None)?
         .into_iter()
         .map(|r| (r.task.id.clone(), r))
         .collect();
-    let deleted: HashSet<String> = conn
-        .prepare("SELECT id FROM tasks WHERE deleted_at IS NOT NULL")?
-        .query_map([], |r| r.get(0))?
+    let deleted: HashMap<String, (i64, i64)> = conn
+        .prepare("SELECT id,revision,deleted_at FROM tasks WHERE deleted_at IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
         .collect::<rusqlite::Result<_>>()?;
-    let reminders: HashSet<String> = conn
-        .prepare("SELECT id FROM reminders")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let repairs = repair_tasks(conn, &mut parsed, |id| {
+        current.contains_key(id) || deleted.contains_key(id)
+    })?;
+    let reminders = reminder_conflicts(conn, &parsed.records)?;
     let pristine = current.is_empty()
         && deleted.is_empty()
         && !conn.query_row(
@@ -200,28 +334,55 @@ fn plan(conn: &Connection, parsed: Parsed) -> Result<Plan> {
     let mut clashes = Vec::new();
     for record in parsed.records {
         let id = &record.task.id;
-        if let Some(old) = current.get(id) {
+        let existing = current.get(id);
+        let tombstone = deleted.get(id);
+        let collisions: Vec<_> = record
+            .reminders
+            .iter()
+            .filter_map(|r| reminders.get_key_value(&r.id))
+            .collect();
+        let class = if let Some(old) = existing {
             if (parsed.archive && *old == record) || (!parsed.archive && old.task == record.task) {
-                counts.identical += 1;
-                continue;
+                Classification::Identical
+            } else {
+                Classification::Conflict
             }
-            counts.conflicts += 1;
-        } else if deleted.contains(id) {
-            counts.deleted += 1;
-        } else if record.reminders.iter().any(|r| reminders.contains(&r.id)) {
-            counts.conflicts += 1;
+        } else if tombstone.is_some() {
+            Classification::Deleted
+        } else if !collisions.is_empty() {
+            Classification::Conflict
         } else {
-            counts.new += 1;
-            add.push(record);
-            continue;
+            Classification::New
+        };
+        // Source order is stable. Exclude fresh legacy timestamps and unrelated rows.
+        fingerprint.update(
+            serde_json::to_vec(&(&record.task, &class, existing, tombstone, collisions))
+                .map_err(|_| AppError::VERIFY)?,
+        );
+        match class {
+            Classification::New => {
+                counts.new += 1;
+                add.push(record);
+            }
+            Classification::Identical => counts.identical += 1,
+            Classification::Conflict => {
+                counts.conflicts += 1;
+                clashes.push(record);
+            }
+            Classification::Deleted => {
+                counts.deleted += 1;
+                clashes.push(record);
+            }
         }
-        clashes.push(record);
     }
+    fingerprint.update(serde_json::to_vec(&counts).map_err(|_| AppError::VERIFY)?);
     Ok(Plan {
         add,
         clashes,
         counts,
         pristine,
+        repairs,
+        token: hex::encode(fingerprint.finalize()),
     })
 }
 
@@ -257,22 +418,42 @@ impl Database {
         source: Source,
         confirmation: Option<Confirmation>,
     ) -> Result<Response> {
+        let review_only = matches!(source, Source::ReviewLegacy { .. } | Source::File { .. });
         let (legacy, raw) = match source {
+            Source::Unavailable | Source::Missing if confirmation.is_some() => {
+                return Err(AppError::CONFLICT);
+            }
             Source::Unavailable => return Err(AppError::UNAVAILABLE),
             Source::Missing => {
                 return Ok(Response::Ready {
                     state: self.status()?,
                 });
             }
-            Source::Legacy { raw } => (true, raw),
+            Source::Legacy { raw } | Source::ReviewLegacy { raw } => (true, raw),
             Source::File { raw } => (false, raw),
         };
-        let parsed = parse(&raw, legacy, now()?)?;
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(Sha256::digest(raw.as_bytes()));
+        fingerprint
+            .update(serde_json::to_vec(&(legacy, &self.source)).map_err(|_| AppError::VERIFY)?);
+        let parsed = parse(&raw, legacy, now()?).map_err(|error| {
+            if confirmation.is_some() {
+                AppError::CONFLICT
+            } else {
+                error
+            }
+        })?;
         let archive = parsed.archive;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = if review_only && confirmation.is_none() {
+            self.conn.transaction()?
+        } else {
+            self.conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?
+        };
         if legacy && marked(&tx, &self.source)? {
+            if confirmation.is_some() {
+                return Err(AppError::CONFLICT);
+            }
             return Ok(Response::Ready {
                 state: status(&tx, &self.source)?,
             });
@@ -282,12 +463,14 @@ impl Database {
             clashes,
             counts,
             pristine,
-        } = plan(&tx, parsed)?;
+            repairs,
+            token,
+        } = plan(&tx, parsed, fingerprint)?;
         let damaged = counts.malformed
             || counts.invalid + counts.duplicate_tasks + counts.duplicate_steps > 0;
         let mut disposition = "imported";
         if let Some(confirm) = confirmation {
-            if confirm.counts != counts {
+            if confirm.token != token {
                 return Err(AppError::CONFLICT);
             }
             match confirm.resolution {
@@ -310,9 +493,13 @@ impl Database {
                 }
                 Resolution::Skip => disposition = "recovered",
             }
-        } else if !legacy || !pristine || damaged {
+        } else if review_only || !pristine || damaged {
             let preview = add.into_iter().chain(clashes).map(|r| r.task).collect();
-            return Ok(Response::Review { counts, preview });
+            return Ok(Response::Review {
+                counts,
+                preview,
+                token,
+            });
         }
         let prefix = if archive {
             "tenggat-tasks"
@@ -322,6 +509,10 @@ impl Database {
         let filename = backup::write(&self.backups, prefix, &raw)?;
         for record in &add {
             repository::insert(&tx, record)?;
+            if let Some(original) = repairs.get(&record.task.id) {
+                tx.prepare_cached("INSERT INTO app_metadata(key,value) VALUES (?,?)")?
+                    .execute(params![format!("repair:{}", record.task.id), original])?;
+            }
         }
         let stored = repository::load(&tx, None)?;
         let by_id: HashMap<_, _> = stored.iter().map(|r| (&r.task.id, r)).collect();

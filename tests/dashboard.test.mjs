@@ -266,7 +266,7 @@ test("desktop preview can be cancelled without applying a file import", desktopO
   })()`);
   await waitFor(() => evaluate("calls.length === 2"));
   assert.deepEqual(await evaluate("calls[1].args"), { source: { kind: "file", raw: "[]" }, confirmation: null });
-  await evaluate(`resolveCall({kind:"review",counts:{new:0,identical:0,deleted:0,conflicts:0,
+  await evaluate(`resolveCall({kind:"review",token:"cancel",counts:{new:0,identical:0,deleted:0,conflicts:0,
     invalid:0,duplicateTasks:0,duplicateSteps:0,malformed:false},preview:[]})`);
   await waitFor(() => evaluate(`!!document.querySelector('[aria-label="Tinjau impor"]')`));
   await click('[aria-label="Tinjau impor"] .secondary');
@@ -303,7 +303,7 @@ test("desktop recovery requires confirmation, preserves original data and retrie
     resolveCall({migrated:false,tasks:[]});
   `);
   await waitFor(() => evaluate("calls.length === 2"));
-  await evaluate(`resolveCall({kind:"review",counts:{new:1,identical:0,deleted:0,conflicts:0,
+  await evaluate(`resolveCall({kind:"review",token:"legacy",counts:{new:1,identical:0,deleted:0,conflicts:0,
     invalid:1,duplicateTasks:0,duplicateSteps:0,malformed:false},preview:[fixture]})`);
   await waitFor(() => evaluate('!!document.querySelector("main details")'));
   assert.equal(await evaluate('document.querySelector("main details li").textContent'), "Tugas lama · Kuliah");
@@ -312,6 +312,7 @@ test("desktop recovery requires confirmation, preserves original data and retrie
   await click("main fieldset .primary");
   await waitFor(() => evaluate("calls.length === 3"));
   assert.equal(await evaluate("calls[2].args.confirmation.resolution"), "skip");
+  assert.equal(await evaluate("calls[2].args.confirmation.token"), "legacy");
   await evaluate('rejectCall({code:"backup",message:"Cadangan gagal dibuat."})');
   await waitFor(() => evaluate('!!document.querySelector("main [role=alert]")'));
   assert.equal(await evaluate('!!document.querySelector(".toast")'), false);
@@ -321,4 +322,84 @@ test("desktop recovery requires confirmation, preserves original data and retrie
   await waitFor(() => evaluate('!!document.querySelector(".task-title")'));
   assert.equal(await evaluate('localStorage.getItem("tenggat.demo.v1") === JSON.stringify([fixture,null])'), true);
   assert.equal(await evaluate('localStorage.getItem("tenggat.demo.v1.backup.1")'), "original backup");
+});
+
+test("a stale file review keeps the original JSON and requires fresh consent after retry", desktopOptions, async t => {
+  const { evaluate, click } = await openDashboard(t, mockDesktop);
+  await evaluate("resolveCall({migrated:true,tasks:[]})");
+  await waitFor(() => evaluate('!!document.querySelector(".mountain")'));
+  await click('[aria-label="Pengaturan"]');
+  await waitFor(() => evaluate('!!document.querySelector("[type=file]")'));
+  const raw = await evaluate(`(() => {
+    const task = { title:"Versi A", id:"a", category:"Proyek", done:false, deadline:1234, subtasks:[] };
+    window.records = [task, {...task, title:"Versi B", id:"b"}];
+    const raw = "  " + JSON.stringify(records) + "\\r\\n";
+    const picker = document.querySelector("[type=file]");
+    const files = new DataTransfer();
+    files.items.add(new File([raw], "uji.json", {type:"application/json"}));
+    picker.files = files.files;
+    picker.dispatchEvent(new Event("change",{bubbles:true}));
+    return raw;
+  })()`);
+  await waitFor(() => evaluate("calls.length === 2"));
+  await evaluate(`window.counts = {new:0,identical:1,deleted:0,conflicts:1,
+    invalid:0,duplicateTasks:0,duplicateSteps:0,malformed:false};
+    resolveCall({kind:"review",token:"first",counts,preview:[records[0]]})`);
+  await waitFor(() => evaluate(`!!document.querySelector('[aria-label="Tinjau impor"] .secondary')`));
+  await click('[aria-label="Tinjau impor"] .secondary');
+  await waitFor(() => evaluate("calls.length === 3"));
+  const source = { kind:"file", raw };
+  assert.deepEqual(await evaluate("calls[2].args"), { source, confirmation: { token:"first", resolution:"copy" } });
+  await evaluate('rejectCall({code:"conflict",message:"Berubah"})');
+  const refresh = 'document.querySelector("main fieldset .primary")?.textContent === "Tinjau ulang"';
+  await waitFor(() => evaluate(refresh));
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('[aria-label="Tinjau impor"] button'),
+    button => button.textContent)`), ["Tinjau ulang", "Batal"]);
+  assert.equal(await evaluate('document.querySelector(".header-actions .primary").disabled'), true);
+  await click("main fieldset .primary");
+  await waitFor(() => evaluate("calls.length === 4"));
+  assert.deepEqual(await evaluate("calls[3].args"), { source, confirmation:null });
+  await evaluate('rejectCall({code:"busy",message:"Terkunci"})');
+  await waitFor(() => evaluate('document.querySelector("main [role=alert]")?.textContent.includes("Terkunci")'));
+  await click("main fieldset .primary");
+  await waitFor(() => evaluate("calls.length === 5"));
+  assert.deepEqual(await evaluate("calls[4].args"), { source, confirmation:null });
+  await evaluate('resolveCall({kind:"review",token:"second",counts,preview:[records[1]]})');
+  await waitFor(() => evaluate('document.querySelector("main details li")?.textContent.includes("Versi B")'));
+  assert.equal(await evaluate("calls.length"), 5);
+  assert.equal(await evaluate('!!document.querySelector("main [role=alert]")'), false);
+  await click("main fieldset .primary");
+  await waitFor(() => evaluate("calls.length === 6"));
+  assert.deepEqual(await evaluate("calls[5].args"), { source, confirmation:{token:"second",resolution:"skip"} });
+  await evaluate('resolveCall({kind:"ready",state:{migrated:true,tasks:[]}})');
+  await waitFor(() => evaluate('!!document.querySelector(".toast")'));
+  assert.equal(await evaluate(`!!document.querySelector('[aria-label="Tinjau impor"]')`), false);
+});
+
+test("legacy source changes require a read-only review of the latest bytes", desktopOptions, async t => {
+  const { evaluate, click } = await openDashboard(t, mockDesktop);
+  await evaluate('resolveCall({migrated:false,tasks:[]})');
+  await waitFor(() => evaluate("calls.length === 2"));
+  await evaluate(`window.counts = {new:0,identical:0,deleted:0,conflicts:0,
+    invalid:0,duplicateTasks:0,duplicateSteps:0,malformed:false};
+    resolveCall({kind:"review",token:"before",counts,preview:[]})`);
+  await waitFor(() => evaluate('!!document.querySelector("main fieldset .primary")'));
+  await evaluate('localStorage.setItem("tenggat.demo.v1", "[]")');
+  await click("main fieldset .primary");
+  await waitFor(() => evaluate('document.querySelector("main fieldset .primary")?.textContent === "Tinjau ulang"'));
+  assert.equal(await evaluate("calls.length"), 2);
+  await click("main fieldset .primary");
+  await waitFor(() => evaluate("calls.length === 3"));
+  assert.equal(await evaluate("calls[2].name"), "initialize_database");
+  await evaluate('resolveCall({migrated:false,tasks:[]})');
+  await waitFor(() => evaluate("calls.length === 4"));
+  assert.deepEqual(await evaluate("calls[3].args"), {source:{kind:"reviewLegacy",raw:"[]"},confirmation:null});
+  await evaluate('resolveCall({kind:"review",token:"after",counts,preview:[]})');
+  await waitFor(() => evaluate('document.querySelector("main fieldset .primary")?.textContent === "Cadangkan dan impor"'));
+  assert.equal(await evaluate("calls.length"), 4);
+  await click("main fieldset .primary");
+  await waitFor(() => evaluate("calls.length === 5"));
+  assert.deepEqual(await evaluate("calls[4].args"), {
+    source:{kind:"legacy",raw:"[]"}, confirmation:{token:"after",resolution:"skip"},
+  });
 });

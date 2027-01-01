@@ -83,7 +83,7 @@ export function useTasks() {
   }
 
   function recover() {
-    return run(async () => setData(await repository.recover()));
+    return run(async () => setData(await repository.recover(data.review)));
   }
 
   const transfers = repository.transfers;
@@ -113,10 +113,21 @@ export function useTasks() {
 
   function confirm(resolution: Resolution) {
     const review = data.review;
-    if (!transfers || !review) return;
+    if (!transfers || !review || review.stale) return;
     void run(async () => {
-      const result = await transfers.confirm(review, resolution);
-      setData(result);
+      try {
+        setData(await transfers.confirm(review, resolution));
+      } catch (reason) {
+        if (reason && typeof reason === "object" && "code" in reason && reason.code === "conflict") {
+          setData({
+            tasks: data.tasks,
+            review: { ...review, stale: true },
+            error: "Data berubah sejak tinjauan terakhir. Tinjau ulang sebelum melanjutkan.",
+          });
+          return;
+        }
+        throw reason;
+      }
       setFeedback({ message: resolution === "ignore" ? "Data lama dicadangkan." : "Impor selesai." });
     });
   }

@@ -6,7 +6,7 @@ interface State {
   migrated: boolean;
   tasks: { task: Task; revision: number }[];
 }
-type Response = { kind: "ready"; state: State } | ({ kind: "review" } & Omit<Review, "source">);
+type Response = { kind: "ready"; state: State } | ({ kind: "review" } & Omit<Review, "source" | "stale">);
 type Change = { kind: "create"; task: Task }
   | { kind: "update"; task: Task; revision: number }
   | { kind: "delete" | "restore"; id: string; revision: number };
@@ -32,18 +32,25 @@ export function sqliteTaskRepository(): TaskRepository {
     return { tasks };
   }
 
-  async function open(): Promise<Snapshot> {
+  async function beginTransfer(source: Input, refresh = false): Promise<Snapshot> {
+    const request = refresh && source.kind === "legacy" ? { ...source, kind: "reviewLegacy" } : source;
+    const result = await invoke<Response>("transfer_tasks", { source: request, confirmation: null });
+    if (result.kind === "ready") return ready(result.state);
+    const { token, counts, preview } = result;
+    return { tasks, review: { source, token, counts, preview } };
+  }
+
+  async function open(review?: Review): Promise<Snapshot> {
     try {
+      if (review?.source.kind === "file") return await beginTransfer(review.source);
       const state = await invoke<State>("initialize_database");
       const current = ready(state);
       if (state.migrated) return current;
       const raw = original();
       if (raw === null) return current;
-      const source: Input = { kind: "legacy", raw };
-      const result = await invoke<Response>("transfer_tasks", { source, confirmation: null });
-      if (result.kind === "ready") return ready(result.state);
-      return { tasks, review: { source, counts: result.counts, preview: result.preview } };
+      return await beginTransfer({ kind: "legacy", raw }, !!review);
     } catch (reason) {
+      if (review) throw reason;
       return { tasks, recovery: "reload", error: failure(reason) };
     }
   }
@@ -78,17 +85,16 @@ export function sqliteTaskRepository(): TaskRepository {
         return invoke<string>("export_tasks", { request: { kind, raw } });
       },
       async inspect(raw) {
-        const source: Input = { kind: "file", raw };
-        const result = await invoke<Response>("transfer_tasks", { source, confirmation: null });
-        if (result.kind !== "review") throw new Error();
-        return { source, counts: result.counts, preview: result.preview };
+        const { review } = await beginTransfer({ kind: "file", raw });
+        if (!review) throw new Error();
+        return review;
       },
-      async confirm({ source, counts }, resolution) {
+      async confirm({ source, token }, resolution) {
         if (source.kind === "legacy" && original() !== source.raw) {
-          throw { code: "changed", message: "Data lama berubah. Muat ulang untuk memeriksa ulang." };
+          throw { code: "conflict", message: "Data lama berubah. Tinjau ulang sebelum melanjutkan." };
         }
         const result = await invoke<Response>("transfer_tasks", {
-          source, confirmation: { counts, resolution },
+          source, confirmation: { token, resolution },
         });
         if (result.kind !== "ready") throw new Error();
         return ready(result.state);
